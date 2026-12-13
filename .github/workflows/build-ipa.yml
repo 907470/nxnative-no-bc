@@ -490,6 +490,7 @@ jobs:
           PY
 
       - name: Build the IPA
+        id: build
         # A hosted job is stopped at 6 hours for good. Stopping this step sooner leaves the shader cache and bundle steps below their normal time to save what
         # was compiled (cas.db keeps every finished shader, so the next run carries on); stopped at the job limit they would get a few minutes.
         timeout-minutes: 270
@@ -546,8 +547,20 @@ jobs:
               except Exception as e: print('  could not read it:', e)
           PY
 
-      - name: Save compiled shaders
+      - name: Size of the compiled shaders
+        id: shadersize
         if: always()
+        run: |
+          shopt -s nullglob
+          kb=0; for d in "$WORK_DIR"/*_build/shader; do kb=$((kb + $(du -sk "$d" | cut -f1))); done
+          echo "kb=$kb" >> "$GITHUB_OUTPUT"
+          echo "The compiled shaders take $((kb / 1048576)) GB"
+          # GitHub keeps 10 GB of caches per repo: a bigger folder cannot be saved there. Trying anyway filled the disk with a half-written cache file, and the bundle below (the real way to
+          # resume a long build) then had no room. Small games keep using the cache; big ones use the bundle.
+          if [ "$kb" -gt 0 ] && [ "$kb" -lt 8388608 ]; then echo "small=true" >> "$GITHUB_OUTPUT"; else echo "small=false" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Save compiled shaders
+        if: always() && steps.shadersize.outputs.small == 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ env.WORK_DIR }}/*_build/shader
@@ -572,11 +585,27 @@ jobs:
       - name: Bundle the compiled shaders
         id: shaderbundle
         if: always() && inputs.bundle_shaders
+        env:
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          SHADER_KB: ${{ steps.shadersize.outputs.kb }}
         run: |
           set -euo pipefail
           shopt -s nullglob
           dirs=("$WORK_DIR"/*_build/shader)
           if [ ${#dirs[@]} -eq 0 ]; then echo "No shader folder yet (the build stopped before the shaders)"; exit 0; fi
+          # The bundle is about a quarter of the folder's size and must fit beside it: free what the next run fetches again anyway. The game file comes from the tunnel or Drive again,
+          # and when the build did not finish the extraction is made again too (its shaders are what is kept). A finished build keeps its IPA and RomFS image.
+          DATA=/System/Volumes/Data; [ -d "$DATA" ] || DATA=/
+          need_kb=$(( ${SHADER_KB:-0} / 3 + 2097152 ))
+          free_kb() { df -k "$DATA" | awk 'NR==2{print $4}'; }
+          echo "free before: $(free_kb) KB, the bundle needs about $need_kb KB"
+          if [ "$(free_kb)" -lt "$need_kb" ]; then
+            echo "Freeing room for the bundle"
+            rm -f "$WORK_DIR"/game.* "$WORK_DIR"/*.nup "$WORK_DIR"/*.nsp "$WORK_DIR"/*.nsz "$WORK_DIR"/*.xci "$WORK_DIR"/*.xcz game_download.archive 2>/dev/null || true
+            if [ "$BUILD_OUTCOME" != success ]; then rm -rf "$WORK_DIR"/*_build/extract "$WORK_DIR"/*_build/tmp 2>/dev/null || true; fi
+            echo "free after: $(free_kb) KB"
+          fi
+          if [ "$(free_kb)" -lt "$need_kb" ]; then echo "::warning::Only $(( $(free_kb) / 1048576 )) GB free for a bundle of about $(( need_kb / 1048576 )) GB: it may not fit"; fi
           out="$RUNNER_TEMP/${{ steps.game.outputs.game }}-shaders.tar.zst"
           # Paths inside are <id>_build/shader/..., so extracting it into the work folder puts the shaders back where the build looks (shader_seed does that)
           ( cd "$WORK_DIR" && tar -cf - *_build/shader | zstd -T0 -3 -q -o "$out" )

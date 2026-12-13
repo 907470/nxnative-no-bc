@@ -16,9 +16,8 @@ jobs:
         run: |
           DATA=/System/Volumes/Data; [ -d "$DATA" ] || DATA=/
           echo "== free"; df -h "$DATA"
-          for d in "$DATA" /Applications /Library /Library/Developer /Library/Developer/CoreSimulator /Users/runner /Users/runner/Library /Users/runner/hostedtoolcache /Users/runner/.dotnet /opt/homebrew /usr/local /Applications/Xcode_27.2.app/Contents/Developer/Platforms /Users/runner/Library/Developer; do
-            [ -d "$d" ] || continue
-            echo; echo "== $d"
-            sudo du -x -d1 -h "$d" 2>/dev/null | sort -rh | head -14
-          done
-          echo; echo "== simulators / platforms"; xcrun simctl list runtimes 2>/dev/null | head -20 || true
+          echo; echo "== $DATA/System (depth 4)"
+          sudo du -x -d4 -h "$DATA/System" 2>/dev/null | sort -rh | head -30
+          echo; echo "== simulator runtimes"
+          xcrun simctl runtime list 2>&1 | head -40 || true
+          echo; echo "== mounts"; mount | grep -i "cryptex\|simulator\|CoreSimulator" | head -20 || true
