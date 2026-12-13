@@ -21,3 +21,15 @@ jobs:
           echo; echo "== simulator runtimes"
           xcrun simctl runtime list 2>&1 | head -40 || true
           echo; echo "== mounts"; mount | grep -i "cryptex\|simulator\|CoreSimulator" | head -20 || true
+
+      - name: Try the clean-up the build will use (simulator runtimes)
+        run: |
+          DATA=/System/Volumes/Data; [ -d "$DATA" ] || DATA=/
+          echo "before: $(df -h "$DATA" | awk 'NR==2{print $4" free of "$2}')"
+          xcrun simctl runtime delete all 2>&1 | tail -5 || true
+          sleep 5
+          echo "after simctl: $(df -h "$DATA" | awk 'NR==2{print $4" free of "$2}')"
+          xcrun simctl runtime list 2>&1 | tail -5 || true
+          # what is left of the runtime assets, and the iPhone SDK the build needs
+          sudo du -x -d1 -h /System/Volumes/Data/System/Library/AssetsV2 2>/dev/null | sort -rh | head -6
+          xcrun --sdk iphoneos --show-sdk-version; xcrun --sdk iphoneos --show-sdk-path
