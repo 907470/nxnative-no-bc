@@ -166,6 +166,10 @@ jobs:
             done
           fi
           sudo rm -rf "$HOME/Library/Android" /Users/runner/Library/Android || true
+          # The image carries 12 simulator runtimes (iOS, tvOS, watchOS, visionOS: 65 GB). The build only needs the iPhone SDK inside Xcode, never a simulator, and a long shader build
+          # (Pokopia: 47 GB of shaders and growing) ran the disk out of room with them there.
+          xcrun simctl runtime delete all 2>&1 | tail -3 || true
+          sleep 5
           echo "after:  $(df -h "$DATA" | awk 'NR==2{print $4" free of "$2}')"
 
       - name: Install the selected Xcode's Metal toolchain
