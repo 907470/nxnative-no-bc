@@ -35,13 +35,18 @@ on:
         options:
           - bundle
           - separate
+      refresh_game:
+        description: 'Ignore the saved copy of the game files and download them again (use after you fixed the files on your side)'
+        required: true
+        default: false
+        type: boolean
       bundle_shaders:
         description: 'Also upload the compiled shaders as a <game>-shaders-<run> artifact (a .tar.zst you can keep and feed back through shader_seed)'
         required: true
         default: true
         type: boolean
       shader_from_run:
-        description: 'Optional: the run number-id (the long number in the run page URL) of an earlier run of THIS repo whose <game>-shaders-N artifact to continue from. Fastest way to resume a long shader build'
+        description: 'Optional: type latest to continue from the most recent earlier run of this game that kept a shader bundle, or the run number (the long number in the run page URL). Fastest way to resume a long shader build'
         required: false
         default: ''
       shader_seed:
@@ -55,7 +60,8 @@ on:
         type: boolean
 
 permissions:
-  actions: read     # to download an earlier run's shader bundle (shader_from_run)
+  actions: write    # read: download an earlier run's shader bundle (shader_from_run); write: drop a game cache that holds no base game
+
   contents: write   # only to save the tunnel URL (.github/tunnel-url.txt) after a download from a new one
 
 concurrency:
@@ -100,6 +106,47 @@ jobs:
           fi
           echo "Tunnel URL from $from"
           echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "from=$from" >> "$GITHUB_OUTPUT"
+
+      - name: Check the tunnel answers
+        # A dead tunnel used to show up an hour later as a DNS error or an HTML page saved as the game. Google Drive links are not probed.
+        if: ${{ !contains(steps.tunnel.outputs.url, 'drive.google.com') }}
+        env:
+          URL: ${{ steps.tunnel.outputs.url }}
+          FROM: ${{ steps.tunnel.outputs.from }}
+        run: |
+          set -uo pipefail
+          for i in 1 2 3 4; do
+            code=$(curl -sS -o /dev/null -m 25 -w '%{http_code}' -A nxnative-ci "$URL/" 2>/dev/null || true); code=${code:-000}
+            case "$code" in 000|502|503|504|530|1033) echo "attempt $i: $URL answered $code"; sleep 15 ;; *) echo "The tunnel answers ($code)"; exit 0 ;; esac
+          done
+          if [ "$FROM" != "the field" ]; then
+            echo "::error::The saved tunnel URL ($URL) is not answering (last answer $code): the tunnel was probably restarted. Start the run again with the new address in tunnel_url."
+          else
+            echo "::error::$URL is not answering (last answer $code). Check that the tunnel and the file server are running."
+          fi
+          exit 1
+
+      - name: Remember the tunnel URL
+        # Saved as soon as it answers, whether or not the game is cached (it used to be saved only after a real download, so a cached game kept the old address in the file). Never fails the build.
+        if: ${{ !contains(steps.tunnel.outputs.url, 'drive.google.com') }}
+        continue-on-error: true
+        env:
+          URL: ${{ steps.tunnel.outputs.url }}
+          GAME_TARGET: ${{ inputs.game_target }}
+          REF: ${{ github.ref_name }}
+          PUSH_URL: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git
+        run: |
+          set -euo pipefail
+          cur="$(grep -v '^[[:space:]]*#' .github/tunnel-url.txt 2>/dev/null | head -n1 | tr -d '\r' || true)"
+          if [ "$cur" = "$URL" ]; then echo "Already saved"; exit 0; fi
+          printf '%s\n%s\n' "# The tunnel URL the build workflow uses when its tunnel_url field is left empty. The workflow rewrites this after a download from a new URL (history: tunnel-url-history.log)." "$URL" > .github/tunnel-url.txt
+          printf '%s  %s  %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$URL" "$GAME_TARGET" >> .github/tunnel-url-history.log
+          git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/tunnel-url.txt .github/tunnel-url-history.log
+          git commit -q -m "Remember tunnel URL for the next run"
+          git push "$PUSH_URL" "HEAD:refs/heads/$REF" || { git pull -q --rebase "$PUSH_URL" "$REF" && git push "$PUSH_URL" "HEAD:refs/heads/$REF"; }
+          echo "Saved $URL"
 
       - name: Free up disk space
         run: |
@@ -177,6 +224,7 @@ jobs:
 
       - name: Restore downloaded game files
         id: cache-game
+        if: ${{ !inputs.refresh_game }}
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.WORK_DIR }}
@@ -225,7 +273,13 @@ jobs:
             echo "Downloading from Google Drive with gdown"
             # gdown 6 dropped --fuzzy (it reads a share link by itself now, and rejects the flag); older versions need it for /file/d/<id>/view links
             fuzzy=""; if gdown --help 2>&1 | grep -q -- '--fuzzy'; then fuzzy="--fuzzy"; fi
-            gdown $fuzzy "$TUNNEL_URL" -O "$ARCHIVE"
+            if [[ "$TUNNEL_URL" == *drive.google.com/drive/folders/* ]]; then
+              MODE=directory
+              echo "Downloading a Google Drive folder with gdown"
+              gdown --folder "$TUNNEL_URL" -O "$WORK_DIR"
+            else
+              gdown $fuzzy "$TUNNEL_URL" -O "$ARCHIVE"
+            fi
           elif [[ "$GAME_TARGET" == */ || ! "$TARGET" =~ \.(7z|zip|rar|tar|gz|xz|zst|nsp|nsz|xci|xcz|nup)$ ]]; then
             MODE=directory
             echo "Downloading the folder '$TARGET' from the tunnel's directory listing"
@@ -314,32 +368,19 @@ jobs:
               -exec mv {} "$WORK_DIR/" \;
           fi
 
+          # A .nup is the whole game (base, updates, DLC). The build only reads it when no NSP / XCI sits beside it, so a stray DLC .nsp made it look for a base game that is not there.
+          if ls "$WORK_DIR" | grep -qi '\.nup$' && ls "$WORK_DIR" | grep -Eqi '\.(nsp|nsz|xci|xcz)$'; then
+            mkdir -p "$RUNNER_TEMP/set-aside"
+            for f in "$WORK_DIR"/*; do
+              case "$(printf '%s' "$f" | tr '[:upper:]' '[:lower:]')" in *.nsp|*.nsz|*.xci|*.xcz) echo "::notice::Setting aside $(basename "$f"): the .nup beside it holds the whole game"; mv "$f" "$RUNNER_TEMP/set-aside/" ;; esac
+            done
+          fi
+
           ls -la "$WORK_DIR"
           if ! ls "$WORK_DIR" | grep -Eqi '\.(nsp|nsz|xci|xcz|nup)$' && [ ! -d "$WORK_DIR/base" ]; then
             echo "::error::No game files (.nsp/.nsz/.xci/.xcz/.nup, or a dump with base/) found"
             exit 1
           fi
-
-      - name: Remember the tunnel URL
-        # A download from a new tunnel URL is saved for the next run's empty field. Never fails the build (a busy branch, or branch protection).
-        if: steps.cache-game.outputs.cache-hit != 'true' && !contains(steps.tunnel.outputs.url, 'drive.google.com')
-        continue-on-error: true
-        env:
-          URL: ${{ steps.tunnel.outputs.url }}
-          GAME_TARGET: ${{ inputs.game_target }}
-          REF: ${{ github.ref_name }}
-          PUSH_URL: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git
-        run: |
-          set -euo pipefail
-          cur="$(grep -v '^[[:space:]]*#' .github/tunnel-url.txt 2>/dev/null | head -n1 | tr -d '\r' || true)"
-          if [ "$cur" = "$URL" ]; then echo "Already saved"; exit 0; fi
-          printf '%s\n%s\n' "# The tunnel URL the build workflow uses when its tunnel_url field is left empty. The workflow rewrites this after a download from a new URL (history: tunnel-url-history.log)." "$URL" > .github/tunnel-url.txt
-          printf '%s  %s  %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$URL" "$GAME_TARGET" >> .github/tunnel-url-history.log
-          git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add .github/tunnel-url.txt .github/tunnel-url-history.log
-          git commit -q -m "Remember tunnel URL for the next run"
-          git push "$PUSH_URL" "HEAD:refs/heads/$REF" || { git pull -q --rebase "$PUSH_URL" "$REF" && git push "$PUSH_URL" "HEAD:refs/heads/$REF"; }
-          echo "Saved $URL"
 
       - name: Measure the downloaded game
         id: gamesize
@@ -372,11 +413,23 @@ jobs:
         env:
           SHADER_SEED: ${{ inputs.shader_seed }}
           SHADER_FROM_RUN: ${{ inputs.shader_from_run }}
+          RUN_TITLE: ${{ inputs.game_name || inputs.game_target }} IPA Build
           TUNNEL_URL: ${{ steps.tunnel.outputs.url }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           seed="$RUNNER_TEMP/shader-seed.tar.zst"
+          if [ "$SHADER_FROM_RUN" = latest ]; then
+            # The newest earlier run with this run's title (game_name, else game_target) that still has an unexpired shader bundle
+            wf="$(basename "${GITHUB_WORKFLOW_REF%%@*}")"
+            SHADER_FROM_RUN=""
+            for id in $(gh run list -R "$GITHUB_REPOSITORY" -w "$wf" -L 60 --json databaseId,displayTitle --jq ".[]|select(.displayTitle==env.RUN_TITLE)|.databaseId"); do
+              [ "$id" = "$GITHUB_RUN_ID" ] && continue
+              n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts" --jq '[.artifacts[]|select((.name|test("-shaders-")) and (.expired|not))]|length' 2>/dev/null || echo 0)
+              if [ "$n" -gt 0 ]; then SHADER_FROM_RUN="$id"; echo "Continuing from run $id ($RUN_TITLE)"; break; fi
+            done
+            if [ -z "$SHADER_FROM_RUN" ]; then echo "::warning::shader_from_run=latest: no earlier run of \"$RUN_TITLE\" has a shader bundle left (kept 14 days). Starting from the shader cache alone."; exit 0; fi
+          fi
           if [ -n "$SHADER_FROM_RUN" ]; then
             [[ "$SHADER_FROM_RUN" =~ ^[0-9]+$ ]] || { echo "::error::shader_from_run must be only the run's number (the long number in its URL), not '$SHADER_FROM_RUN'"; exit 1; }
             rm -rf "$RUNNER_TEMP/shader-dl"; mkdir -p "$RUNNER_TEMP/shader-dl"
@@ -448,7 +501,19 @@ jobs:
           extra=""
           if [ "$ALLOW_OTHER_METAL" = "true" ]; then extra="--allow-other-metal"; fi
           python3 scripts/build_ipa_from_nsp.py "$WORK_DIR" \
-            -k "$HOME/.switch/prod.keys" --progress lines --romfs "$ROMFS_MODE" $extra
+            -k "$HOME/.switch/prod.keys" --progress lines --romfs "$ROMFS_MODE" $extra 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: Drop the saved game files if they held no game
+        # A game folder that lacked its base game was saved to the cache before the build ran, and every later run restored the same incomplete folder.
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: game-v1-${{ steps.gamekey.outputs.key }}
+        run: |
+          if grep -Eq 'no base game NSP found|no game package with a readable content meta|more than one game in the folder' "$RUNNER_TEMP/build.log" 2>/dev/null; then
+            echo "::warning::The game files held no usable base game: dropping the saved copy ($KEY) so the next run downloads them again"
+            gh cache delete "$KEY" -R "$GITHUB_REPOSITORY" || true
+          fi
 
       - name: Disk report
         if: always()
