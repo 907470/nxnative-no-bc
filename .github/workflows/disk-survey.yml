@@ -1,0 +1,24 @@
+name: Disk survey (what fills the runner)
+
+# Prints what takes the space on the build runner's disk, biggest first. Start it from the Actions tab; it changes nothing.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  survey:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - name: Disk survey
+        run: |
+          DATA=/System/Volumes/Data; [ -d "$DATA" ] || DATA=/
+          echo "== free"; df -h "$DATA"
+          for d in "$DATA" /Applications /Library /Library/Developer /Library/Developer/CoreSimulator /Users/runner /Users/runner/Library /Users/runner/hostedtoolcache /Users/runner/.dotnet /opt/homebrew /usr/local /Applications/Xcode_27.2.app/Contents/Developer/Platforms /Users/runner/Library/Developer; do
+            [ -d "$d" ] || continue
+            echo; echo "== $d"
+            sudo du -x -d1 -h "$d" 2>/dev/null | sort -rh | head -14
+          done
+          echo; echo "== simulators / platforms"; xcrun simctl list runtimes 2>/dev/null | head -20 || true
