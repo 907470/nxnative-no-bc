@@ -579,10 +579,11 @@ jobs:
         if: always()
         env:
           GAME_TARGET: ${{ inputs.game_target }}
+          GAME_NAME: ${{ inputs.game_name }}
         run: |
-          # The build script names the IPA after the game (SuperMarioOdyssey.ipa); a failed build falls back to the game file's name
+          # The build script names the IPA after the game (SuperMarioOdyssey.ipa); a failed build falls back to the game_name you typed, else the game file's name
           ipa=$(ls "$WORK_DIR"/*.ipa 2>/dev/null | head -n1 || true)
-          if [ -n "$ipa" ]; then name=$(basename "$ipa" .ipa); else name="${GAME_TARGET%.*}"; fi
+          if [ -n "$ipa" ]; then name=$(basename "$ipa" .ipa); elif [ -n "$GAME_NAME" ]; then name="$GAME_NAME"; else name="${GAME_TARGET%.*}"; fi
           name=$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '-' | sed 's/-\{2,\}/-/g; s/^-//; s/-$//')
           echo "game=${name:-nxnative}" >> "$GITHUB_OUTPUT"
 
@@ -600,6 +601,13 @@ jobs:
           # The bundle is about a quarter of the folder's size and must fit beside it: free what the next run fetches again anyway. The game file comes from the tunnel or Drive again,
           # and when the build did not finish the extraction is made again too (its shaders are what is kept). A finished build keeps its IPA and RomFS image.
           DATA=/System/Volumes/Data; [ -d "$DATA" ] || DATA=/
+          # The library (b-<chain>.img, or a folder b-<chain>/) is written from the compile cache at the very end and is rebuilt from it in minutes, so it is never kept.
+          # A build that stopped while writing it (the disk filled) leaves tens of GB of half-written copy: drop that first, the cache is what holds the work.
+          if [ "$BUILD_OUTCOME" != success ]; then
+            for d in "${dirs[@]}"; do rm -rf "$d"/ios/b-* "$d"/ios/mac-b-* "$d"/mac-b-* "$d"/b-* "$d"/cache/b-* 2>/dev/null || true; done
+            echo "dropped the half-written library; free now: $(df -k "$DATA" | awk 'NR==2{print $4}') KB"
+          fi
+          SHADER_KB=$(du -sk "${dirs[@]}" | awk '{s+=$1} END{print s}')
           need_kb=$(( ${SHADER_KB:-0} / 3 + 2097152 ))
           free_kb() { df -k "$DATA" | awk 'NR==2{print $4}'; }
           echo "free before: $(free_kb) KB, the bundle needs about $need_kb KB"
@@ -612,7 +620,7 @@ jobs:
           if [ "$(free_kb)" -lt "$need_kb" ]; then echo "::warning::Only $(( $(free_kb) / 1048576 )) GB free for a bundle of about $(( need_kb / 1048576 )) GB: it may not fit"; fi
           out="$RUNNER_TEMP/${{ steps.game.outputs.game }}-shaders.tar.zst"
           # Paths inside are <id>_build/shader/..., so extracting it into the work folder puts the shaders back where the build looks (shader_seed does that)
-          ( cd "$WORK_DIR" && tar -cf - *_build/shader | zstd -T0 -3 -q -o "$out" )
+          ( cd "$WORK_DIR" && tar -cf - --exclude='*/shader/ios/b-*' --exclude='*/shader/ios/mac-b-*' --exclude='*/shader/mac-b-*' --exclude='*/shader/b-*' --exclude='*/shader/cache/b-*' *_build/shader | zstd -T0 -3 -q -o "$out" )
           ls -lh "$out"
           echo "file=$out" >> "$GITHUB_OUTPUT"
 
