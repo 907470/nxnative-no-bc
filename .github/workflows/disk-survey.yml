@@ -33,3 +33,18 @@ jobs:
           # what is left of the runtime assets, and the iPhone SDK the build needs
           sudo du -x -d1 -h /System/Volumes/Data/System/Library/AssetsV2 2>/dev/null | sort -rh | head -6
           xcrun --sdk iphoneos --show-sdk-version; xcrun --sdk iphoneos --show-sdk-path
+
+      - name: What else is on the disk once the simulator runtimes are gone
+        run: |
+          DATA=/System/Volumes/Data; [ -d "$DATA" ] || DATA=/
+          echo "free: $(df -h "$DATA" | awk 'NR==2{print $4}')"
+          echo "== Xcode_27.2 platforms and toolchains"
+          sudo du -x -d2 -h /Applications/Xcode_27.2.app/Contents/Developer/Platforms 2>/dev/null | sort -rh | head -14
+          sudo du -x -d1 -h /Applications/Xcode_27.2.app/Contents/Developer/Toolchains 2>/dev/null | sort -rh | head -5
+          sudo du -x -sh /Applications/Xcode_27.2.app 2>/dev/null
+          echo "== top folders"
+          for d in /Applications /Users /Library /opt /usr/local /private/var /System/Volumes/Data/Users /System/Volumes/Data/Library; do sudo du -x -sh "$d" 2>/dev/null; done | sort -rh
+          echo "== /Users/runner and /Library depth 2"
+          sudo du -x -d2 -h /Users/runner /Library 2>/dev/null | sort -rh | head -25
+          echo "== /Applications"
+          sudo du -x -d1 -h /Applications 2>/dev/null | sort -rh | head -12
