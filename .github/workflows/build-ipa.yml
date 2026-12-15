@@ -493,6 +493,8 @@ jobs:
                   for k, n in c.execute("select substr(name, 1, instr(name || '/', '/') - 1) k, count(*) from entry group by k order by 2 desc limit 12"): print(f'  entry {k}: {n:,}')
                   for t, n in c.execute("select substr(name, 1, instr(name, '/') - 1 + 0) || '/' || substr(substr(name, instr(name, '/') + 1), 1, instr(substr(name, instr(name, '/') + 1) || '/', '/') - 1), count(*) from entry where name like 'metallib/%' group by 1"): print(f'  {t}: {n:,}')
                   n, b = c.execute('select count(*), coalesce(sum(length(data)), 0) from blob').fetchone(); print(f'  blobs: {n:,}, {b / 2**20:,.0f} MiB')
+                  # what each kind of entry names, counting a blob once per entry: stage/ is what the library file is written from (the library is that big, on top of this file)
+                  for k, n, b in c.execute("select substr(e.name, 1, instr(e.name || '/', '/') - 1) k, count(*), coalesce(sum(length(x.data)), 0) from entry e join blob x on x.id = e.blob group by k order by 3 desc limit 6"): print(f'  bytes named by {k}/: {n:,} entries, {b / 2**20:,.0f} MiB')
               except Exception as e: print('  could not read it:', e)
           PY
 
@@ -551,6 +553,8 @@ jobs:
                   for k, n in c.execute("select substr(name, 1, instr(name || '/', '/') - 1) k, count(*) from entry group by k order by 2 desc limit 12"): print(f'  entry {k}: {n:,}')
                   for t, n in c.execute("select substr(name, 1, instr(name, '/') - 1 + 0) || '/' || substr(substr(name, instr(name, '/') + 1), 1, instr(substr(name, instr(name, '/') + 1) || '/', '/') - 1), count(*) from entry where name like 'metallib/%' group by 1"): print(f'  {t}: {n:,}')
                   n, b = c.execute('select count(*), coalesce(sum(length(data)), 0) from blob').fetchone(); print(f'  blobs: {n:,}, {b / 2**20:,.0f} MiB')
+                  # what each kind of entry names, counting a blob once per entry: stage/ is what the library file is written from (the library is that big, on top of this file)
+                  for k, n, b in c.execute("select substr(e.name, 1, instr(e.name || '/', '/') - 1) k, count(*), coalesce(sum(length(x.data)), 0) from entry e join blob x on x.id = e.blob group by k order by 3 desc limit 6"): print(f'  bytes named by {k}/: {n:,} entries, {b / 2**20:,.0f} MiB')
               except Exception as e: print('  could not read it:', e)
           PY
 
