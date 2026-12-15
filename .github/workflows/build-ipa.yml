@@ -169,6 +169,9 @@ jobs:
           # The image carries 12 simulator runtimes (iOS, tvOS, watchOS, visionOS: 65 GB). The build only needs the iPhone SDK inside Xcode, never a simulator, and a long shader build
           # (Pokopia: 47 GB of shaders and growing) ran the disk out of room with them there.
           xcrun simctl runtime delete all 2>&1 | tail -3 || true
+          # Tools on the image this build never uses (the survey: CodeQL 3 GB, Java 1.2 GB, Go 0.8 GB, four browsers 2.6 GB): the library written at the end of a long shader build needs the room
+          sudo rm -rf /Users/runner/hostedtoolcache/CodeQL /Users/runner/hostedtoolcache/Java_Temurin-Hotspot_jdk /Users/runner/hostedtoolcache/go \
+            "/Applications/Microsoft Edge.app" "/Applications/Google Chrome.app" "/Applications/Firefox.app" "/Applications/Google Chrome for Testing.app" || true
           sleep 5
           echo "after:  $(df -h "$DATA" | awk 'NR==2{print $4" free of "$2}')"
 
